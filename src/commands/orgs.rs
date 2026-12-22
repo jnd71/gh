@@ -24,13 +24,87 @@ pub fn SUBCOMMAND<'a, 'b>() -> App<'a, 'b> {
                                              .help("Sets the output format.")
                                              .value_name("json")
                                              .takes_value(true)))
+                .subcommand(SubCommand::with_name("get")
+                    .about("Get a GitHub organization as JSON")
+                    .arg(Arg::with_name("organization")
+                        .value_name("ORG")
+                        .required(true)
+                        .validator(|login| {
+                            if !login.is_empty() && login.bytes().all(|byte|
+                                byte.is_ascii_alphanumeric() || byte == b'-')
+                            {
+                                Ok(())
+                            } else {
+                                Err("expected a GitHub organization login".to_owned())
+                            }
+                        })))
 }
 
 pub fn handle(matches: &ArgMatches) -> () {
     match matches.subcommand() {
         ("list", Some(list_matches)) => list::handle(list_matches),
+        ("get", Some(get_matches))   => get::handle(get_matches),
         ("", None)                   => println!("No subcommand was used for orgs"),
         (_, _)                       => unreachable!()
+    }
+}
+
+mod get {
+    use clap::ArgMatches;
+    use config::load_config;
+    use git_hub::{GitHubResponse, orgs};
+    use hyper::status::StatusCode;
+    use serde_json;
+    use std::process;
+
+    pub fn handle(matches: &ArgMatches) {
+        let organization = matches.value_of("organization").unwrap();
+        let result = orgs::get_organization(organization, &load_config())
+            .map_err(|error| error.to_string())
+            .and_then(|response| build_output(&response));
+
+        match result {
+            Ok(output) => println!("{}", output),
+            Err(error) => {
+                eprintln!("Could not get organization {}: {}", organization, error);
+                process::exit(1);
+            }
+        }
+    }
+
+    fn build_output(response: &GitHubResponse) -> Result<String, String> {
+        if response.status != StatusCode::Ok {
+            return Err(format!("GitHub responded with {}", response.status));
+        }
+        let body = response.body.as_ref().ok_or("GitHub returned no body")?;
+        let organization: serde_json::Value =
+            serde_json::from_str(body).map_err(|error| error.to_string())?;
+        serde_json::to_string_pretty(&organization).map_err(|error| error.to_string())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::build_output;
+        use git_hub::GitHubResponse;
+        use hyper::header::Headers;
+        use hyper::status::StatusCode;
+        use serde_json;
+
+        #[test]
+        fn get_preserves_organization_fields_and_reports_http_errors() {
+            let mut response = GitHubResponse {
+                status: StatusCode::Ok,
+                headers: Headers::new(),
+                body: Some(r#"{"login":"octo-org","description":null}"#.to_owned()),
+            };
+            let output: serde_json::Value =
+                serde_json::from_str(&build_output(&response).unwrap()).unwrap();
+            assert_eq!(output["login"].as_str(), Some("octo-org"));
+            assert!(output["description"].is_null());
+
+            response.status = StatusCode::NotFound;
+            assert_eq!(build_output(&response).unwrap_err(), "GitHub responded with 404 Not Found");
+        }
     }
 }
 
@@ -161,3 +235,24 @@ use git_hub::orgs::OrgSummary;
 // get finagle
 // patch finagle
 // list
+
+#[cfg(test)]
+mod get_tests {
+    use super::SUBCOMMAND;
+
+    #[test]
+    fn get_accepts_an_organization_login() {
+        let matches = SUBCOMMAND()
+            .get_matches_from_safe(vec!["orgs", "get", "octo-org"])
+            .unwrap();
+        let get = matches.subcommand_matches("get").unwrap();
+        assert_eq!(get.value_of("organization"), Some("octo-org"));
+    }
+
+    #[test]
+    fn get_requires_a_login_and_rejects_path_syntax() {
+        for args in &[vec!["orgs", "get"], vec!["orgs", "get", "../users"]] {
+            assert!(SUBCOMMAND().get_matches_from_safe(args.clone()).is_err());
+        }
+    }
+}

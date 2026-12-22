@@ -3,6 +3,8 @@ use config::Config;
 use git_hub;
 use git_hub::{GitHubRequest, GitHubResponse};
 
+use hyper;
+
 use hyper::Url;
 use hyper::client::Request;
 use hyper::method::Method;
@@ -27,6 +29,21 @@ pub struct OrgSummary {
     pub public_members_url: String,
     pub avatar_url: String,
     pub description: String
+}
+
+// GET /orgs/:org
+pub fn get_organization(organization: &str, config: &Config) -> hyper::Result<GitHubResponse> {
+    let url = Url::parse(&format!("{}/orgs/{}", git_hub::URL, organization))?;
+    let mut request = Request::with_connector(Method::Get, url, &git_hub::connector())?;
+    git_hub::add_headers(request.headers_mut(), config);
+    let mut response = request.start()?.send()?;
+    let mut bytes = Vec::new();
+    response.read_to_end(&mut bytes)?;
+    Ok(GitHubResponse {
+        status: response.status,
+        headers: response.headers.clone(),
+        body: Some(String::from_utf8_lossy(&bytes).into_owned()),
+    })
 }
 
 pub fn get_authed_user_orgs(config: &Config) -> GitHubResponse {
